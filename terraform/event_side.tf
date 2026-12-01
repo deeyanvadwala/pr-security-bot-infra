@@ -30,6 +30,7 @@ resource "aws_lambda_function" "webhook" {
   environment {
     variables = {
       SECRET_ID       = aws_secretsmanager_secret.bot.name
+      TABLE_NAME      = aws_dynamodb_table.scans.name
       ALLOWED_REPO    = var.github_repo
       CLUSTER         = aws_ecs_cluster.scanner.name
       TASK_DEFINITION = aws_ecs_task_definition.scanner.arn
