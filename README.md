@@ -9,34 +9,9 @@ CS6620 Fundamentals of Cloud Computing, Group 25: Kenil Jitendrakumar Patel and 
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  subgraph req["Request path"]
-    GH["GitHub PR<br/>opened or updated"] -->|signed webhook| APIGW["API Gateway<br/>POST /webhook"]
-    APIGW --> WL["Webhook Lambda<br/>verify, dedupe"]
-    WL -->|ecs:RunTask| FG["ECS Fargate<br/>Bandit scan"]
-  end
-  subgraph res["Result and failure path"]
-    FG -->|report.json| S3[("S3 reports<br/>repo / pr / sha")]
-    S3 -.->|ObjectCreated| RL["Results Lambda<br/>posts the result"]
-    FG -.->|task STOPPED| EB["EventBridge"]
-    EB -.-> RL
-    RL -->|status + comment| GH2["GitHub PR"]
-  end
-  subgraph sup["Supporting services"]
-    SM["Secrets Manager<br/>webhook secret, GitHub token"]
-    DDB[("DynamoDB<br/>dedupe, scan history")]
-    ECR["Amazon ECR<br/>scanner image"]
-    CW["CloudWatch<br/>logs, metrics, alarms, dashboard"]
-  end
-  SM -.- WL
-  SM -.- RL
-  DDB -.- WL
-  DDB -.- RL
-  ECR -.-> FG
-```
+![PR Security Bot architecture](docs/architecture.svg)
 
-Solid arrows are direct calls and dashed arrows are event triggers. Every resource is defined in Terraform, with remote state in a versioned S3 bucket.
+Solid arrows are direct calls and dashed arrows are event triggers. Orange boxes were added after feedback on the proposal.
 
 **What happens on a push:**
 
