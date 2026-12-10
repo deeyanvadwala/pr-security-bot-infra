@@ -5,4 +5,4 @@ cat > .gitignore << 'EOF'
 terraform/build/
 *.zip
 .env
-EOFoverrides*.json
+overrides*.json
