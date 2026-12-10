@@ -201,18 +201,6 @@ docker run --rm -e SKIP_UPLOAD=1 -e REPO=kenil6413/pr-bot-test \
 - **Logs:** `/aws/lambda/pr-bot-webhook`, `/aws/lambda/pr-bot-results`, `/ecs/pr-scanner`
 - **Scan history:** DynamoDB table `pr-bot-scans`, one item per `repo#sha`, kept for 30 days
 
-### Results (Milestone 2)
-
-| Metric | Target | Result |
-|---|---|---|
-| Webhook acknowledgement | under 10 s | about 1.1 s |
-| Push to result posted on PR | under 3 min | 28.4 s and 29.9 s |
-| Bandit analysis time | – | 0.4 to 0.5 s |
-| Clean / vulnerable test PR | PASS / FAIL | PASS / FAIL |
-| Invalid or irrelevant webhooks | rejected or ignored | 4 of 4 |
-| Redelivered webhook | not rescanned | skipped |
-
----
 
 ## Learner Lab notes
 
