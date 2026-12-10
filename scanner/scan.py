@@ -1,30 +1,36 @@
-"""PR Security Bot - SAST scanner (runs as one Fargate task per PR event).
-
-Contract (see SCANNER_CONTRACT.md):
-  env in : REPO, CLONE_URL, COMMIT_SHA, PR_NUMBER, REPORT_BUCKET
-  output : s3://REPORT_BUCKET/reports/<owner_repo>/<PR_NUMBER>/<COMMIT_SHA>/report.json
-           stdout line RESULT=PASS or RESULT=FAIL  (FAIL = any HIGH severity finding)
-  exit   : 0 when the scan completed (PASS or FAIL), 1 when the scan itself broke
-Local testing: set SKIP_UPLOAD=1 to print the report instead of uploading it.
-"""
+"""Scan one pull request commit with Bandit and upload the report to S3."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 
+import boto3
+
 WORK_DIR = "/tmp/work"
 REPO_DIR = f"{WORK_DIR}/repo"
 BANDIT_OUT = f"{WORK_DIR}/bandit.json"
+
+# Stop a stuck scan so it fails cleanly and the PR gets a failure notice.
+SCAN_TIMEOUT = int(os.environ.get("SCAN_TIMEOUT_SECONDS", "540"))
+
+
+class ScanTimeout(Exception):
+    pass
+
+
+def on_timeout(signum, frame):
+    raise ScanTimeout(f"scan timed out after {SCAN_TIMEOUT} s")
 
 
 def log(**fields):
     print(json.dumps(fields), flush=True)
 
 
-def run(cmd):
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+def git(*args, timeout):
+    subprocess.run(["git", *args], check=True, capture_output=True, text=True, timeout=timeout)
 
 
 def main():
@@ -37,19 +43,18 @@ def main():
     skip_upload = os.environ.get("SKIP_UPLOAD") == "1"
     log(stage="start", repo=repo, pr=pr, sha=sha)
 
-    # 1. Clone the PR at the exact commit
     os.makedirs(WORK_DIR, exist_ok=True)
-    run(["git", "clone", "--quiet", clone_url, REPO_DIR])
-    run(["git", "-C", REPO_DIR, "checkout", "--quiet", sha])
+    git("clone", "--quiet", clone_url, REPO_DIR, timeout=SCAN_TIMEOUT)
+    git("-C", REPO_DIR, "checkout", "--quiet", sha, timeout=60)
     log(stage="cloned", sha=sha)
 
-    # 2. Run Bandit (it exits 1 when it finds issues, so don't treat that as an error)
+    # Bandit exits with 1 when it finds issues, so a non-zero code here is expected.
     subprocess.run(
         ["bandit", "-r", REPO_DIR, "-f", "json", "-o", BANDIT_OUT, "-q"],
-        check=False, capture_output=True, text=True,
+        check=False, capture_output=True, text=True, timeout=SCAN_TIMEOUT,
     )
     with open(BANDIT_OUT) as f:
-        bandit = json.load(f)
+        results = json.load(f).get("results", [])
 
     findings = [{
         "file": r["filename"].replace(REPO_DIR + "/", ""),
@@ -59,14 +64,17 @@ def main():
         "confidence": r["issue_confidence"],
         "issue": r["issue_text"],
         "cwe": (r.get("issue_cwe") or {}).get("id"),
-    } for r in bandit.get("results", [])]
+    } for r in results]
 
-    counts = {s: sum(1 for x in findings if x["severity"] == s) for s in ("HIGH", "MEDIUM", "LOW")}
-    result = "FAIL" if counts["HIGH"] > 0 else "PASS"
+    counts = {s: sum(f["severity"] == s for f in findings) for s in ("HIGH", "MEDIUM", "LOW")}
+    result = "FAIL" if counts["HIGH"] else "PASS"
 
     report = {
-        "repo": repo, "pr_number": int(pr), "commit_sha": sha,
-        "tool": "bandit", "result": result,
+        "repo": repo,
+        "pr_number": int(pr),
+        "commit_sha": sha,
+        "tool": "bandit",
+        "result": result,
         "rule": "FAIL if any HIGH severity finding",
         "severity_counts": counts,
         "findings": findings,
@@ -74,15 +82,13 @@ def main():
         "duration_seconds": round(time.time() - start, 1),
     }
 
-    # 3. Store the report in S3 (re-scanning the same commit overwrites it, no duplicates)
     key = f"reports/{repo.replace('/', '_')}/{pr}/{sha}/report.json"
     if skip_upload or not bucket:
         print(json.dumps(report, indent=2))
     else:
-        import boto3
         boto3.client("s3").put_object(
-            Bucket=bucket, Key=key, Body=json.dumps(report, indent=2).encode(),
-            ContentType="application/json",
+            Bucket=bucket, Key=key, ContentType="application/json",
+            Body=json.dumps(report, indent=2).encode(),
         )
         log(stage="uploaded", bucket=bucket, key=key)
 
@@ -92,9 +98,15 @@ def main():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, on_timeout)
+    signal.alarm(SCAN_TIMEOUT)
     try:
         main()
-    except Exception as e:  # noqa: BLE001
+    except subprocess.TimeoutExpired as e:
+        log(stage="error", error=f"timed out running {e.cmd[0]}")
+        print("RESULT=ERROR", flush=True)
+        sys.exit(1)
+    except Exception as e:
         log(stage="error", error=str(e))
         print("RESULT=ERROR", flush=True)
         sys.exit(1)
